@@ -142,13 +142,14 @@
 
   /* ---------- graph ---------- */
   .graphpane{position:relative;background:radial-gradient(1200px 800px at 70% 20%,#141824,#0e1016)}
-  #graph{display:block;width:100%;height:100%;cursor:grab}
+  #graph{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
   #graph.drag{cursor:grabbing}
   .gcontrols{position:absolute;top:12px;left:12px;display:flex;gap:6px;flex-wrap:wrap;z-index:5}
   .gcontrols .sep{width:1px;background:var(--line);margin:0 2px}
   .legend{position:absolute;bottom:12px;left:12px;background:rgba(22,25,34,.85);backdrop-filter:blur(6px);
     border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:11px;z-index:5}
   .legend .li{display:flex;align-items:center;gap:7px;margin:2px 0;color:var(--muted)}
+  .legend.hidden{display:none}
   .gtip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line);
     border-radius:8px;padding:6px 9px;font-size:12px;box-shadow:var(--shadow);display:none;z-index:10;max-width:240px}
   .gtip .n{color:var(--faint)}
@@ -163,6 +164,15 @@
   @media (max-width:1000px){
     /* JS applies .stack for narrow viewports; keep header from wrapping badly */
     .brand small{display:none}
+    /* Phones: keep the graph view unobstructed — trim overlay chrome.
+       The colour key becomes a toggle (hidden by default); the title and the
+       mouse-control hint are redundant on touch, so they are removed. */
+    .gtitle,.ghint{display:none}
+    .gcontrols{top:8px;left:8px;gap:4px;max-width:calc(100% - 16px)}
+    .gcontrols button{padding:4px 8px;font-size:11px}
+    .gcontrols .sep{display:none}
+    .legend{bottom:8px;left:8px;font-size:10px;padding:6px 8px}
+    .legend .li{margin:1px 0;gap:5px}
   }
 </style>
 </head>
@@ -206,6 +216,7 @@
       <button id="zin">＋</button><button id="zout">－</button><button id="zreset">Reset view</button>
       <span class="sep"></span>
       <button id="tglLabels">Labels</button>
+      <button id="tglLegend" title="Show / hide the colour key">Legend</button>
       <span class="sep"></span>
       <button class="focusbtn" data-focus="2" title="Focus this pane">⤢</button>
     </div>
@@ -300,6 +311,7 @@ function lineHtml(text){
 let current=null;      // current category number
 let graphMode="ego";   // "ego" | "all"
 let showLabels=true;
+let showLegend=window.innerWidth>=1000;   // colour key hidden by default on phones
 
 /* ---------------- tree ---------------- */
 const keyToEl=new Map();   // hierarchy path-key -> tree element (breadcrumb navigation)
@@ -471,7 +483,7 @@ function pickCat(num){ $("#results").classList.remove("show"); $("#search").valu
 const canvas=$("#graph"), ctx=canvas.getContext("2d");
 let G={nodes:[],links:[],index:new Map()};
 let view={scale:1,x:0,y:0};
-let simAlpha=0, simTimer=null, needFit=false, simFirst=false;
+let simAlpha=0, simTimer=null, needFit=false, simFirst=false, simRunning=false, dragging=false;
 window.__ALLP={ideal:30,repK:1300,centerK:0.014};
 window.__EGOP={ideal:78,repK:2400,centerK:0.004};
 
@@ -547,14 +559,18 @@ function updateGTitle(){
   else t.innerHTML=`<b>№ ${esc(current)} · ${esc(numName(current))}</b><br>${G.nodes.length} concepts · ${G.links.length} links`;
 }
 
-function startSim(){ if(simTimer)cancelAnimationFrame(simTimer); simFirst=true; step(); }
+function startSim(){ if(simTimer)cancelAnimationFrame(simTimer); simFirst=true; simRunning=true; step(); }
+// bump the simulation's "heat" and make sure its loop is running — used while a
+// node is dragged so neighbours react live instead of the graph staying frozen
+function reheat(a){ simAlpha=Math.max(simAlpha,a); if(!simRunning) startSim(); }
 function step(){
   const mv=simulate();
   // only repaint when something actually moved: skipping sub-pixel frames
   // removes the label shimmer/flicker once nodes have settled. The first frame
-  // of every run always paints (simFirst) so e.g. an isolated single node shows.
-  if(simAlpha>0.005){ if(mv>0.02||simFirst){draw();simFirst=false;} simTimer=requestAnimationFrame(step); }
-  else { draw(); simFirst=false; if(needFit){fitView(false);needFit=false;} }
+  // of every run always paints (simFirst) so e.g. an isolated single node shows,
+  // and a live node-drag always paints (dragging).
+  if(simAlpha>0.005){ if(mv>0.02||simFirst||dragging){draw();simFirst=false;} simTimer=requestAnimationFrame(step); }
+  else { draw(); simFirst=false; simRunning=false; if(needFit){fitView(false);needFit=false;} }
 }
 function simulate(){
   const nodes=G.nodes, links=G.links, n=nodes.length;
@@ -655,7 +671,7 @@ function draw(){
 }
 
 /* graph interaction */
-let dragNode=null, panning=false, last=null;
+let dragNode=null, panning=false, last=null, mouseDragged=false, downPt=null;
 function toWorld(px,py){ return {x:(px-view.x)/view.scale, y:(py-view.y)/view.scale}; }
 function nodeAt(px,py){
   const {x,y}=toWorld(px,py);
@@ -667,18 +683,19 @@ canvas.addEventListener("mousedown",e=>{
   cancelAnimationFrame(viewAnimTimer);
   const r=canvas.getBoundingClientRect(); const px=e.clientX-r.left,py=e.clientY-r.top;
   const nd=nodeAt(px,py);
-  if(nd){ dragNode=nd; nd.fixed=true; }
+  if(nd){ dragNode=nd; nd.fixed=true; dragging=true; }
   else { panning=true; canvas.classList.add("drag"); }
-  last={x:e.clientX,y:e.clientY};
+  last={x:e.clientX,y:e.clientY}; downPt={x:e.clientX,y:e.clientY}; mouseDragged=false;
 });
 window.addEventListener("mousemove",e=>{
   if(!last)return;
   const dx=e.clientX-last.x, dy=e.clientY-last.y;
-  if(dragNode){ const {x,y}=toWorld(e.clientX-canvas.getBoundingClientRect().left,e.clientY-canvas.getBoundingClientRect().top); dragNode.x=x;dragNode.y=y; simAlpha=Math.max(simAlpha,0.3); if(simAlpha<=0.005)startSim(); else draw(); }
+  if(dragNode){ const {x,y}=toWorld(e.clientX-canvas.getBoundingClientRect().left,e.clientY-canvas.getBoundingClientRect().top); dragNode.x=x;dragNode.y=y; reheat(0.3); }
   else if(panning){ view.x+=dx; view.y+=dy; draw(); }
+  if((dragNode||panning)&&downPt&&Math.hypot(e.clientX-downPt.x,e.clientY-downPt.y)>4)mouseDragged=true;
   last={x:e.clientX,y:e.clientY};
 });
-window.addEventListener("mouseup",()=>{ if(dragNode){dragNode.fixed=false;dragNode=null;} panning=false; canvas.classList.remove("drag"); last=null; });
+window.addEventListener("mouseup",()=>{ if(dragNode){dragNode.fixed=false;dragNode=null;dragging=false;} panning=false; canvas.classList.remove("drag"); last=null; });
 canvas.addEventListener("wheel",e=>{
   e.preventDefault(); cancelAnimationFrame(viewAnimTimer);
   const r=canvas.getBoundingClientRect(); const px=e.clientX-r.left,py=e.clientY-r.top;
@@ -690,6 +707,7 @@ canvas.addEventListener("wheel",e=>{
   draw();
 },{passive:false});
 canvas.addEventListener("click",e=>{
+  if(mouseDragged){ mouseDragged=false; return; }   // it was a drag/pan, not a click
   const r=canvas.getBoundingClientRect(); const nd=nodeAt(e.clientX-r.left,e.clientY-r.top);
   if(nd) selectCategory(nd.num,false);
 });
@@ -704,6 +722,77 @@ canvas.addEventListener("mousemove",e=>{
     tip.style.top=(e.clientY-canvas.parentElement.getBoundingClientRect().top+14)+"px";
   } else tip.style.display="none";
 });
+
+/* graph interaction — touch:
+     • one finger on empty space  -> pan
+     • one finger on a node       -> drag it (neighbours react live)
+     • two fingers                -> pinch-zoom (and pan with the midpoint)
+     • quick tap on a node        -> select it
+   preventDefault() suppresses the emulated mouse events and page scroll/zoom,
+   so a touch never double-fires the mouse handlers. */
+let tPan=false, tNode=null, tLast=null, tStart=null, tMoved=false, tPinch=null;
+const tXY=t=>{ const r=canvas.getBoundingClientRect(); return {x:t.clientX-r.left,y:t.clientY-r.top}; };
+canvas.addEventListener("touchstart",e=>{
+  cancelAnimationFrame(viewAnimTimer);
+  const ts=e.touches;
+  if(ts.length===1){
+    const p=tXY(ts[0]); const nd=nodeAt(p.x,p.y);
+    tStart={x:ts[0].clientX,y:ts[0].clientY,time:Date.now()}; tMoved=false; tPinch=null;
+    if(nd){ tNode=nd; nd.fixed=true; dragging=true; tPan=false; }
+    else { tNode=null; tPan=true; canvas.classList.add("drag"); }
+    tLast={x:ts[0].clientX,y:ts[0].clientY};
+    $("#gtip").style.display="none";
+  } else if(ts.length>=2){
+    if(tNode){ tNode.fixed=false; tNode=null; } dragging=false;
+    tPan=false; tNode=null; canvas.classList.remove("drag");
+    const r=canvas.getBoundingClientRect();
+    const dx=ts[0].clientX-ts[1].clientX, dy=ts[0].clientY-ts[1].clientY;
+    const cx=(ts[0].clientX+ts[1].clientX)/2-r.left, cy=(ts[0].clientY+ts[1].clientY)/2-r.top;
+    const w=toWorld(cx,cy);
+    tPinch={dist:Math.hypot(dx,dy)||1, scale:view.scale, wx:w.x, wy:w.y};
+    tMoved=true;
+  }
+  e.preventDefault();
+},{passive:false});
+canvas.addEventListener("touchmove",e=>{
+  const ts=e.touches;
+  if(tPinch && ts.length>=2){
+    const r=canvas.getBoundingClientRect();
+    const dx=ts[0].clientX-ts[1].clientX, dy=ts[0].clientY-ts[1].clientY;
+    view.scale=Math.max(0.2,Math.min(6,tPinch.scale*(Math.hypot(dx,dy)/tPinch.dist)));
+    const cx=(ts[0].clientX+ts[1].clientX)/2-r.left, cy=(ts[0].clientY+ts[1].clientY)/2-r.top;
+    view.x=cx-tPinch.wx*view.scale; view.y=cy-tPinch.wy*view.scale;
+    draw();
+  } else if(ts.length===1 && (tPan||tNode)){
+    const t=ts[0];
+    if(Math.abs(t.clientX-tStart.x)>7||Math.abs(t.clientY-tStart.y)>7) tMoved=true;
+    if(tNode){ const p=tXY(t); tNode.x=(p.x-view.x)/view.scale; tNode.y=(p.y-view.y)/view.scale; reheat(0.3); }
+    else { view.x+=t.clientX-tLast.x; view.y+=t.clientY-tLast.y; draw(); }
+    tLast={x:t.clientX,y:t.clientY};
+  }
+  e.preventDefault();
+},{passive:false});
+canvas.addEventListener("touchend",e=>{
+  if(tNode){ tNode.fixed=false; tNode=null; dragging=false; }
+  if(e.touches.length===0){
+    if(tPan){ tPan=false; canvas.classList.remove("drag"); }
+    if(tStart && !tMoved && !tPinch && (Date.now()-tStart.time)<450){
+      const t=e.changedTouches[0]; const p=tXY(t); const nd=nodeAt(p.x,p.y);
+      if(nd) selectCategory(nd.num,false);
+    }
+    tStart=null; tPinch=null; tLast=null; tMoved=false;
+  } else if(e.touches.length===1 && tPinch){
+    // pinch -> one finger left: keep panning, and never treat it as a tap
+    tPinch=null; tMoved=true; tNode=null; tPan=true; canvas.classList.add("drag");
+    tLast={x:e.touches[0].clientX,y:e.touches[0].clientY};
+    tStart={x:e.touches[0].clientX,y:e.touches[0].clientY,time:0};
+  }
+  e.preventDefault();
+},{passive:false});
+canvas.addEventListener("touchcancel",()=>{
+  if(tNode){ tNode.fixed=false; tNode=null; } dragging=false;
+  tPan=false; canvas.classList.remove("drag"); tStart=null; tPinch=null; tLast=null; tMoved=false;
+},{passive:true});
 
 /* ---------------- selection ---------------- */
 function selectCategory(num,reveal){
@@ -722,6 +811,10 @@ function buildLegend(){
   let html=CLASS_ORDER.map(c=>`<div class="li"><span class="dot" style="background:${CLASS_HEX[c]}"></span>${c}</div>`).join("");
   html+=`<div class="li" style="margin-top:6px;border-top:1px solid var(--line);padding-top:6px"><span class="dot" style="background:var(--c-volition)"></span>antonym link</div>`;
   el.innerHTML=html;
+}
+function applyLegend(){
+  $("#legend").classList.toggle("hidden",!showLegend);
+  $("#tglLegend").classList.toggle("active",showLegend);
 }
 
 /* ---------------- init ---------------- */
@@ -796,6 +889,8 @@ function init(){
   $("#zout").onclick=()=>{view.scale=Math.max(0.2,view.scale/1.2);draw();};
   $("#tglLabels").onclick=()=>{showLabels=!showLabels;$("#tglLabels").classList.toggle("active",showLabels);draw();};
   $("#tglLabels").classList.add("active");
+  $("#tglLegend").onclick=()=>{showLegend=!showLegend;applyLegend();};
+  applyLegend();
   $("#expandAll").onclick=()=>document.querySelectorAll(".cls").forEach(e=>e.classList.add("open"));
   $("#collapseAll").onclick=()=>document.querySelectorAll(".cls").forEach(e=>e.classList.remove("open"));
 
