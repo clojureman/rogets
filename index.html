@@ -147,9 +147,15 @@
   .gcontrols{position:absolute;top:12px;left:12px;display:flex;gap:6px;flex-wrap:wrap;z-index:5}
   .gcontrols .sep{width:1px;background:var(--line);margin:0 2px}
   .legend{position:absolute;bottom:12px;left:12px;background:rgba(22,25,34,.85);backdrop-filter:blur(6px);
-    border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:11px;z-index:5}
+    border:1px solid var(--line);border-radius:10px;font-size:11px;z-index:5;overflow:hidden;min-width:120px}
+  .legend-toggle{display:flex;align-items:center;gap:6px;width:100%;background:transparent;border:0;
+    color:var(--muted);font:inherit;font-size:11px;padding:7px 10px;cursor:pointer;text-align:left;user-select:none}
+  .legend-toggle:hover{color:var(--text)}
+  .legend-toggle .caret{display:inline-block;font-size:9px;transition:transform .15s ease}
+  .legend.collapsed .legend-toggle .caret{transform:rotate(-90deg)}
+  .legend-body{padding:0 10px 8px}
+  .legend.collapsed .legend-body{display:none}
   .legend .li{display:flex;align-items:center;gap:7px;margin:2px 0;color:var(--muted)}
-  .legend.hidden{display:none}
   .gtip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line);
     border-radius:8px;padding:6px 9px;font-size:12px;box-shadow:var(--shadow);display:none;z-index:10;max-width:240px}
   .gtip .n{color:var(--faint)}
@@ -171,7 +177,9 @@
     .gcontrols{top:8px;left:8px;gap:4px;max-width:calc(100% - 16px)}
     .gcontrols button{padding:4px 8px;font-size:11px}
     .gcontrols .sep{display:none}
-    .legend{bottom:8px;left:8px;font-size:10px;padding:6px 8px}
+    .legend{bottom:8px;left:8px;font-size:10px}
+    .legend-toggle{padding:6px 8px}
+    .legend-body{padding:0 8px 6px}
     .legend .li{margin:1px 0;gap:5px}
   }
 </style>
@@ -210,19 +218,16 @@
 
   <section class="pane graphpane" id="graphpane">
     <div class="gcontrols">
-      <button id="modeEgo" class="active">Neighborhood</button>
-      <button id="modeAll">All relations</button>
-      <span class="sep"></span>
       <button id="zin">＋</button><button id="zout">－</button><button id="zreset">Reset view</button>
-      <span class="sep"></span>
-      <button id="tglLabels">Labels</button>
-      <button id="tglLegend" title="Show / hide the colour key">Legend</button>
       <span class="sep"></span>
       <button class="focusbtn" data-focus="2" title="Focus this pane">⤢</button>
     </div>
     <div class="gtitle" id="gtitle"></div>
     <canvas id="graph"></canvas>
-    <div class="legend" id="legend"></div>
+    <div class="legend collapsed" id="legend">
+      <button class="legend-toggle" id="legendToggle" title="Show / hide the colour key"><span class="caret">▾</span>Legend</button>
+      <div class="legend-body" id="legendBody"></div>
+    </div>
     <div class="gtip" id="gtip"></div>
     <div class="ghint">drag nodes · scroll to zoom · drag background to pan · click to explore</div>
   </section>
@@ -311,7 +316,6 @@ function lineHtml(text){
 let current=null;      // current category number
 let graphMode="ego";   // "ego" | "all"
 let showLabels=true;
-let showLegend=window.innerWidth>=1000;   // colour key hidden by default on phones
 
 /* ---------------- tree ---------------- */
 const keyToEl=new Map();   // hierarchy path-key -> tree element (breadcrumb navigation)
@@ -807,14 +811,10 @@ function selectCategory(num,reveal){
 
 /* ---------------- legend ---------------- */
 function buildLegend(){
-  const el=$("#legend");
+  const el=$("#legendBody");
   let html=CLASS_ORDER.map(c=>`<div class="li"><span class="dot" style="background:${CLASS_HEX[c]}"></span>${c}</div>`).join("");
   html+=`<div class="li" style="margin-top:6px;border-top:1px solid var(--line);padding-top:6px"><span class="dot" style="background:var(--c-volition)"></span>antonym link</div>`;
   el.innerHTML=html;
-}
-function applyLegend(){
-  $("#legend").classList.toggle("hidden",!showLegend);
-  $("#tglLegend").classList.toggle("active",showLegend);
 }
 
 /* ---------------- init ---------------- */
@@ -882,15 +882,11 @@ function init(){
   document.addEventListener("click",e=>{ if(!e.target.closest(".searchbox"))$("#results").classList.remove("show"); });
   document.addEventListener("keydown",e=>{ if(e.key==="/"){e.preventDefault();si.focus();} });
 
-  $("#modeEgo").onclick=()=>{graphMode="ego";$("#modeEgo").classList.add("active");$("#modeAll").classList.remove("active");buildGraph();};
-  $("#modeAll").onclick=()=>{graphMode="all";$("#modeAll").classList.add("active");$("#modeEgo").classList.remove("active");buildGraph();};
   $("#zreset").onclick=()=>{fitView(false);};
   $("#zin").onclick=()=>{view.scale=Math.min(6,view.scale*1.2);draw();};
   $("#zout").onclick=()=>{view.scale=Math.max(0.2,view.scale/1.2);draw();};
-  $("#tglLabels").onclick=()=>{showLabels=!showLabels;$("#tglLabels").classList.toggle("active",showLabels);draw();};
-  $("#tglLabels").classList.add("active");
-  $("#tglLegend").onclick=()=>{showLegend=!showLegend;applyLegend();};
-  applyLegend();
+  $("#legendToggle").onclick=()=>$("#legend").classList.toggle("collapsed");
+  $("#legend").classList.toggle("collapsed",window.innerWidth<1000);
   $("#expandAll").onclick=()=>document.querySelectorAll(".cls").forEach(e=>e.classList.add("open"));
   $("#collapseAll").onclick=()=>document.querySelectorAll(".cls").forEach(e=>e.classList.remove("open"));
 
